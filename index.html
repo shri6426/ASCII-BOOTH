@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASCII Photobooth — Capture. Convert. Print.</title>
+  <meta name="description" content="A retro CRT-terminal ASCII art photobooth. Snap or upload a photo and convert it to ASCII art instantly." />
+  <style>
+    /* ─── Reset & Base ─────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #000d00;
+      --bg2:       #001a00;
+      --green:     #00ff88;
+      --green-dim: #00cc66;
+      --green-lo:  #004422;
+      --red:       #ff3333;
+      --font:      'Courier New', Courier, monospace;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--green);
+      font-family: var(--font);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* ─── Scanlines overlay ────────────────────────────────────────── */
+    body::before {
+      content: '';
+      position: fixed; inset: 0;
+      background: repeating-linear-gradient(
+        to bottom,
+        transparent 0px, transparent 3px,
+        rgba(0,0,0,0.18) 3px, rgba(0,0,0,0.18) 4px
+      );
+      pointer-events: none;
+      z-index: 9999;
+    }
+
+    /* ─── Flicker animation ────────────────────────────────────────── */
+    @keyframes flicker {
+      0%,100% { opacity: 1; }
+      92%      { opacity: 1; }
+      93%      { opacity: 0.85; }
+      94%      { opacity: 1; }
+      96%      { opacity: 0.9; }
+      97%      { opacity: 1; }
+    }
+    body { animation: flicker 8s infinite; }
+
+    /* ─── Glow helpers ─────────────────────────────────────────────── */
+    .glow      { text-shadow: 0 0 6px var(--green), 0 0 14px var(--green); }
+    .glow-soft { text-shadow: 0 0 4px var(--green-dim); }
+
+    /* ─── Layout ───────────────────────────────────────────────────── */
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 16px 16px 48px;
+    }
+
+    /* ─── Header ───────────────────────────────────────────────────── */
+    header { text-align: center; margin-bottom: 20px; }
+
+    h1 {
+      font-size: clamp(1.6rem, 5vw, 2.8rem);
+      letter-spacing: 0.3em;
+      text-transform: uppercase;
+      color: var(--green);
+      text-shadow: 0 0 8px var(--green), 0 0 20px var(--green), 0 0 40px #00ff8866;
+    }
+
+    .subtitle {
+      margin-top: 6px;
+      letter-spacing: 0.25em;
+      font-size: 0.85rem;
+      color: var(--green-dim);
+      text-shadow: 0 0 6px var(--green-dim);
+    }
+
+    /* ─── Terminal log ─────────────────────────────────────────────── */
+    .terminal-log {
+      background: var(--bg2);
+      border: 1px solid var(--green-lo);
+      border-radius: 4px;
+      padding: 10px 14px;
+      font-size: 0.78rem;
+      color: var(--green-dim);
+      margin-bottom: 20px;
+      min-height: 58px;
+      position: relative;
+    }
+    .terminal-log .log-line { line-height: 1.7; }
+    .terminal-log .log-line::before { content: '> '; color: var(--green); }
+
+    /* Blinking cursor */
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+    .cursor {
+      display: inline-block;
+      width: 9px; height: 1.1em;
+      background: var(--green);
+      vertical-align: text-bottom;
+      animation: blink 1s step-start infinite;
+      box-shadow: 0 0 6px var(--green);
+    }
+
+    /* ─── Camera / preview box ─────────────────────────────────────── */
+    .camera-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4/3;
+      background: var(--bg2);
+      border: 2px solid var(--green-lo);
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+    }
+
+    #video, #preview-img {
+      width: 100%; height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+    #video.active, #preview-img.active { display: block; }
+
+    .placeholder-text {
+      font-size: 0.9rem;
+      color: var(--green-lo);
+      letter-spacing: 0.12em;
+      text-align: center;
+      padding: 20px;
+    }
+
+    /* Countdown overlay */
+    #countdown {
+      position: absolute; inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 6rem;
+      font-weight: bold;
+      color: var(--green);
+      text-shadow: 0 0 30px var(--green), 0 0 60px var(--green);
+      background: rgba(0,0,0,0.55);
+      z-index: 10;
+    }
+    #countdown.active { display: flex; }
+
+    /* Flash overlay */
+    #flash {
+      position: absolute; inset: 0;
+      background: #00ff88cc;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.05s;
+      z-index: 20;
+    }
+    #flash.pop { opacity: 1; }
+
+    /* Hidden canvas for image processing */
+    #canvas { display: none; }
+
+    /* ─── Controls / buttons ───────────────────────────────────────── */
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: center;
+      margin-bottom: 20px;
+    }
+
+    button {
+      font-family: var(--font);
+      font-size: 0.75rem;
+      letter-spacing: 0.10em;
+      text-transform: uppercase;
+      padding: 9px 16px;
+      background: transparent;
+      color: var(--green);
+      border: 1px solid var(--green);
+      border-radius: 3px;
+      cursor: pointer;
+      transition: background 0.2s, box-shadow 0.2s, color 0.2s;
+      position: relative;
+      overflow: hidden;
+    }
+    button::after {
+      content: '';
+      position: absolute; inset: 0;
+      background: var(--green);
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    button:hover {
+      box-shadow: 0 0 10px var(--green), 0 0 20px var(--green-dim);
+      color: var(--bg);
+    }
+    button:hover::after { opacity: 1; }
+    button span { position: relative; z-index: 1; }
+    button:disabled { opacity: 0.35; cursor: not-allowed; }
+    button:disabled:hover { box-shadow: none; color: var(--green); }
+    button:disabled:hover::after { opacity: 0; }
+
+    #btn-download-png, #btn-download-txt {
+      border-color: var(--green-dim);
+      color: var(--green-dim);
+    }
+    #btn-download-png:hover, #btn-download-txt:hover {
+      box-shadow: 0 0 10px var(--green-dim);
+    }
+
+    /* hidden file input */
+    #file-input { display: none; }
+
+    /* ─── Options bar ──────────────────────────────────────────────── */
+    .options-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      background: var(--bg2);
+      border: 1px solid var(--green-lo);
+      border-radius: 4px;
+      padding: 10px 16px;
+      margin-bottom: 20px;
+      font-size: 0.78rem;
+      color: var(--green-dim);
+    }
+    .options-bar label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+
+    input[type=range] {
+      -webkit-appearance: none;
+      width: 120px; height: 4px;
+      background: var(--green-lo);
+      border-radius: 2px;
+      outline: none;
+    }
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 14px; height: 14px;
+      border-radius: 50%;
+      background: var(--green);
+      cursor: pointer;
+      box-shadow: 0 0 6px var(--green);
+    }
+    #res-value { min-width: 24px; display: inline-block; }
+
+    select {
+      font-family: var(--font);
+      font-size: 0.78rem;
+      background: var(--bg);
+      color: var(--green);
+      border: 1px solid var(--green-lo);
+      border-radius: 3px;
+      padding: 3px 8px;
+      cursor: pointer;
+      outline: none;
+    }
+    select:focus { border-color: var(--green); }
+
+    /* Receipt mode toggle */
+    .receipt-label { cursor: pointer; user-select: none; }
+    input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; cursor: pointer; }
+
+    /* ─── ASCII output ─────────────────────────────────────────────── */
+    .ascii-wrap {
+      background: var(--bg2);
+      border: 1px solid var(--green-lo);
+      border-radius: 6px;
+      padding: 16px;
+      overflow: auto;
+      max-height: 520px;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+    .ascii-wrap.visible { opacity: 1; }
+
+    #ascii-out {
+      font-family: var(--font);
+      font-size: 6px;
+      line-height: 1.1;
+      color: var(--green);
+      text-shadow: 0 0 3px var(--green-dim);
+      white-space: pre;
+      display: block;
+      margin: 0 auto;
+    }
+    .ascii-wrap.receipt #ascii-out {
+      font-size: 8px;
+      max-width: 320px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="container">
+
+  <!-- ── Header ── -->
+  <header>
+    <h1 class="glow">ASCII PHOTOBOOTH</h1>
+    <p class="subtitle">Capture &nbsp;·&nbsp; Convert &nbsp;·&nbsp; Print</p>
+  </header>
+
+  <!-- ── Terminal log ── -->
+  <div class="terminal-log" id="terminal-log" aria-live="polite">
+    <div class="log-line">SYSTEM READY</div>
+    <span class="cursor"></span>
+  </div>
+
+  <!-- ── Camera / preview ── -->
+  <div class="camera-wrap" id="camera-wrap">
+    <video id="video" autoplay playsinline muted></video>
+    <img id="preview-img" alt="Uploaded preview" />
+    <div class="placeholder-text" id="placeholder">[ NO SIGNAL — PRESS START CAMERA OR UPLOAD IMAGE ]</div>
+    <div id="countdown"></div>
+    <div id="flash"></div>
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <!-- ── Buttons ── -->
+  <div class="controls">
+    <button id="btn-start"   onclick="startCamera()"><span>Start Camera</span></button>
+    <button id="btn-capture" onclick="triggerCapture()" disabled><span>Capture Photo</span></button>
+    <button id="btn-upload"  onclick="document.getElementById('file-input').click()"><span>Upload Image</span></button>
+    <button id="btn-dl-png"  onclick="downloadPng()" disabled><span>Download PNG</span></button>
+    <input type="file" id="file-input" accept="image/*" onchange="handleUpload(event)" />
+  </div>
+
+  <!-- ── Options ── -->
+  <div class="options-bar">
+    <label>
+      Resolution:
+      <input type="range" id="res-slider" min="40" max="200" value="100" step="10" oninput="updateRes(this.value)" />
+      <span id="res-value">100</span>
+    </label>
+
+    <label>
+      Charset:
+      <select id="charset-select">
+        <option value="dense">Dense  (@#S%?*+;:,. )</option>
+        <option value="light">Light  (. :-=+*#%@)</option>
+        <option value="blocks">Blocks (█▓▒░ )</option>
+      </select>
+    </label>
+
+    <label class="receipt-label">
+      <input type="checkbox" id="receipt-mode" onchange="toggleReceipt(this.checked)" />
+      Receipt Mode
+    </label>
+  </div>
+
+  <!-- ── ASCII output ── -->
+  <div class="ascii-wrap" id="ascii-wrap">
+    <pre id="ascii-out"></pre>
+  </div>
+
+</div><!-- /container -->
+
+<script>
+/* ═══════════════════════════════════════════════════════════════════
+   ASCII PHOTOBOOTH — vanilla JS
+═══════════════════════════════════════════════════════════════════ */
+
+// ── Character sets ──────────────────────────────────────────────────
+const CHARSETS = {
+  dense:  '@#S%?*+;:,. ',
+  light:  ' .:-=+*#%@',
+  blocks: ' ░▒▓█'
+};
+
+// ── State ────────────────────────────────────────────────────────────
+let stream        = null;   // MediaStream
+let asciiCols     = 100;    // current resolution (columns)
+let lastAscii     = '';     // last generated ASCII string
+let asciiRendered = false;  // whether ASCII is shown
+
+// ── DOM refs ─────────────────────────────────────────────────────────
+const video      = document.getElementById('video');
+const canvas     = document.getElementById('canvas');
+const previewImg = document.getElementById('preview-img');
+const placeholder= document.getElementById('placeholder');
+const countdown  = document.getElementById('countdown');
+const flash      = document.getElementById('flash');
+const asciiWrap  = document.getElementById('ascii-wrap');
+const asciiOut   = document.getElementById('ascii-out');
+const log        = document.getElementById('terminal-log');
+const btnCapture = document.getElementById('btn-capture');
+const btnDlPng   = document.getElementById('btn-dl-png');
+
+/* ── Terminal logger ─────────────────────────────────────────────── */
+function addLog(msg) {
+  // Remove existing cursor
+  const existing = log.querySelector('.cursor');
+  if (existing) existing.remove();
+
+  const line = document.createElement('div');
+  line.className = 'log-line glow-soft';
+  line.textContent = msg;
+  log.appendChild(line);
+
+  const cur = document.createElement('span');
+  cur.className = 'cursor';
+  log.appendChild(cur);
+
+  // Auto-scroll
+  log.scrollTop = log.scrollHeight;
+
+  // Keep at most 6 lines
+  const lines = log.querySelectorAll('.log-line');
+  if (lines.length > 6) lines[0].remove();
+}
+
+/* ── Resolution slider ───────────────────────────────────────────── */
+function updateRes(val) {
+  asciiCols = parseInt(val);
+  document.getElementById('res-value').textContent = val;
+  // Re-convert if we have a last source
+  if (lastAscii !== '') {
+    // Re-trigger conversion from canvas if possible
+    const ctx = canvas.getContext('2d');
+    if (canvas.width > 0) convertCanvasToAscii(ctx);
+  }
+}
+
+/* ── Receipt mode toggle ─────────────────────────────────────────── */
+function toggleReceipt(on) {
+  asciiWrap.classList.toggle('receipt', on);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   CAMERA
+═══════════════════════════════════════════════════════════════════ */
+async function startCamera() {
+  addLog('INITIALIZING CAMERA...');
+  try {
+    // Stop any existing stream
+    if (stream) stream.getTracks().forEach(t => t.stop());
+
+    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    video.srcObject = stream;
+    video.classList.add('active');
+    previewImg.classList.remove('active');
+    placeholder.style.display = 'none';
+
+    btnCapture.disabled = false;
+    addLog('CAMERA INITIALIZED — LIVE FEED ACTIVE');
+  } catch (err) {
+    addLog('ERROR: CAMERA ACCESS DENIED');
+    console.error(err);
+  }
+}
+
+/* ── Countdown then capture ──────────────────────────────────────── */
+function triggerCapture() {
+  if (!stream) return;
+  addLog('PREPARING CAPTURE...');
+  btnCapture.disabled = true;
+
+  let count = 3;
+  countdown.textContent = count;
+  countdown.classList.add('active');
+
+  const tick = setInterval(() => {
+    count--;
+    if (count > 0) {
+      countdown.textContent = count;
+    } else {
+      clearInterval(tick);
+      countdown.classList.remove('active');
+      captureFrame();
+      btnCapture.disabled = false;
+    }
+  }, 1000);
+}
+
+function captureFrame() {
+  // Flash effect
+  flash.classList.add('pop');
+  setTimeout(() => flash.classList.remove('pop'), 200);
+
+  // Draw video frame to canvas
+  const w = video.videoWidth  || 640;
+  const h = video.videoHeight || 480;
+  canvas.width  = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0, w, h);
+
+  addLog('FRAME CAPTURED — PROCESSING IMAGE...');
+  convertCanvasToAscii(ctx);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   IMAGE UPLOAD
+═══════════════════════════════════════════════════════════════════ */
+function handleUpload(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  addLog('IMAGE LOADED: ' + file.name);
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const img = new Image();
+    img.onload = () => {
+      // Stop camera if running
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+        video.classList.remove('active');
+        btnCapture.disabled = true;
+      }
+
+      // Show preview
+      previewImg.src = e.target.result;
+      previewImg.classList.add('active');
+      placeholder.style.display = 'none';
+
+      // Draw onto canvas
+      canvas.width  = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+
+      addLog('PROCESSING IMAGE...');
+      convertCanvasToAscii(ctx);
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+
+  // Reset input so same file can be re-selected
+  event.target.value = '';
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ASCII CONVERSION
+═══════════════════════════════════════════════════════════════════ */
+function getCharset() {
+  const key = document.getElementById('charset-select').value;
+  return CHARSETS[key] || CHARSETS.dense;
+}
+
+function convertCanvasToAscii(ctx) {
+  const charset = getCharset();
+  const cols    = asciiCols;
+
+  const srcW = canvas.width;
+  const srcH = canvas.height;
+
+  // Character cell size — account for ~0.5 width:height ratio of monospace chars
+  const cellW = srcW / cols;
+  const cellH = cellW * 2.2;   // characters are roughly twice as tall as wide
+  const rows  = Math.floor(srcH / cellH);
+
+  const imageData = ctx.getImageData(0, 0, srcW, srcH);
+  const pixels    = imageData.data;
+
+  let result = '';
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      // Sample the center pixel of this cell
+      const px = Math.floor((c + 0.5) * cellW);
+      const py = Math.floor((r + 0.5) * cellH);
+
+      // Bounds guard
+      if (px >= srcW || py >= srcH) { result += ' '; continue; }
+
+      const idx = (py * srcW + px) * 4;
+      const R = pixels[idx];
+      const G = pixels[idx + 1];
+      const B = pixels[idx + 2];
+
+      // Perceived luminance (grayscale)
+      const lum = 0.299 * R + 0.587 * G + 0.114 * B;
+
+      // Map luminance → character (dark = dense char, bright = space)
+      const charIdx = Math.floor((lum / 255) * (charset.length - 1));
+      // Invert: bright areas → sparse chars
+      result += charset[charset.length - 1 - charIdx];
+    }
+    result += '\n';
+  }
+
+  lastAscii = result;
+  displayAscii(result);
+  addLog('ASCII CONVERSION COMPLETE — ' + cols + ' COLS × ' + rows + ' ROWS');
+  btnDlPng.disabled = false;
+}
+
+function displayAscii(text) {
+  asciiOut.textContent = text;
+  asciiWrap.classList.remove('visible');
+  // Trigger reflow then fade in
+  void asciiWrap.offsetWidth;
+  asciiWrap.classList.add('visible');
+  asciiRendered = true;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   DOWNLOAD
+═══════════════════════════════════════════════════════════════════ */
+function downloadPng() {
+  if (!lastAscii) return;
+  addLog('RENDERING ASCII TO PNG...');
+
+  const lines   = lastAscii.split('\n');
+  const fontSize = 7;
+  const lineH   = Math.ceil(fontSize * 1.25);
+  const charW   = fontSize * 0.602; // Courier New glyph width at 7px
+
+  const maxLen  = Math.max(...lines.map(l => l.length));
+  const cw      = Math.ceil(maxLen * charW) + 24;
+  const ch      = lines.length * lineH + 24;
+
+  // Use a regular canvas (not OffscreenCanvas) for broad browser support
+  const renderCanvas      = document.createElement('canvas');
+  renderCanvas.width  = cw;
+  renderCanvas.height = ch;
+  // Keep it off-screen
+  renderCanvas.style.cssText = 'position:absolute;left:-9999px;top:-9999px';
+  document.body.appendChild(renderCanvas);
+
+  const ctx = renderCanvas.getContext('2d');
+  ctx.fillStyle = '#000d00';
+  ctx.fillRect(0, 0, cw, ch);
+
+  ctx.fillStyle = '#00ff88';
+  ctx.font      = `${fontSize}px 'Courier New', Courier, monospace`;
+  ctx.textBaseline = 'top';
+
+  lines.forEach((line, i) => {
+    ctx.fillText(line, 12, 12 + i * lineH);
+  });
+
+  // toBlob is universally supported
+  renderCanvas.toBlob(blob => {
+    document.body.removeChild(renderCanvas);
+    if (!blob) { addLog('ERROR: PNG EXPORT FAILED'); return; }
+    triggerDownload(blob, 'ascii-photobooth.png');
+    addLog('PNG EXPORTED SUCCESSFULLY');
+  }, 'image/png');
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a   = document.createElement('a');
+  a.href    = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+/* ── Also re-convert when charset changes ────────────────────────── */
+document.getElementById('charset-select').addEventListener('change', () => {
+  if (canvas.width > 0 && asciiRendered) {
+    addLog('SWITCHING CHARACTER SET...');
+    convertCanvasToAscii(canvas.getContext('2d'));
+  }
+});
+
+/* ── Boot message ────────────────────────────────────────────────── */
+setTimeout(() => addLog('AWAITING INPUT...'), 800);
+</script>
+</body>
+</html>
